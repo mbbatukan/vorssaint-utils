@@ -90,117 +90,117 @@ jobs:
             git -C upstream apply --index "$PATCH_FILE"
           else
             python3 - <<'PY'
-            from pathlib import Path
+from pathlib import Path
 
-            upstream = Path("upstream")
+upstream = Path("upstream")
 
-            def replace_exact(rel: str, old: str, new: str) -> None:
-                p = upstream / rel
-                text = p.read_text(encoding="utf-8")
-                if new in text and old not in text:
-                    return
-                assert old in text, f"Missing expected block in {rel}:\n{old}"
-                p.write_text(text.replace(old, new, 1), encoding="utf-8")
+def replace_exact(rel: str, old: str, new: str) -> None:
+    p = upstream / rel
+    text = p.read_text(encoding="utf-8")
+    if new in text and old not in text:
+        return
+    assert old in text, f"Missing expected block in {rel}:\n{old}"
+    p.write_text(text.replace(old, new, 1), encoding="utf-8")
 
-            # 1. TemperatureSensorSelector.swift
-            replace_exact(
-                "Sources/Vorssaint/Services/Metrics/TemperatureSensorSelector.swift",
-                "    case appleM5Family\n    case unmappedAppleSilicon",
-                "    case appleM5Family\n    case intel\n    case unmappedAppleSilicon",
-            )
-            replace_exact(
-                "Sources/Vorssaint/Services/Metrics/TemperatureSensorSelector.swift",
-                "    private static let appleM5CPUCoreKeys: Set<String> = [\n"
-                '        "Tp00", "Tp04", "Tp08", "Tp0C",\n'
-                '        "Tp0G", "Tp0K",\n'
-                '        "Tp0O", "Tp0R", "Tp0U", "Tp0X",\n'
-                '        "Tp0a", "Tp0d", "Tp0g", "Tp0j",\n'
-                '        "Tp0m", "Tp0p", "Tp0u", "Tp0y",\n'
-                "    ]",
-                "    private static let appleM5CPUCoreKeys: Set<String> = [\n"
-                '        "Tp00", "Tp04", "Tp08", "Tp0C",\n'
-                '        "Tp0G", "Tp0K",\n'
-                '        "Tp0O", "Tp0R", "Tp0U", "Tp0X",\n'
-                '        "Tp0a", "Tp0d", "Tp0g", "Tp0j",\n'
-                '        "Tp0m", "Tp0p", "Tp0u", "Tp0y",\n'
-                "    ]\n\n"
-                "    private static let intelCPUCoreKeys: Set<String> = [\n"
-                '        "TC1C", "TC2C", "TC3C", "TC4C",\n'
-                "    ]",
-            )
-            replace_exact(
-                "Sources/Vorssaint/Services/Metrics/TemperatureSensorSelector.swift",
-                "        if brand == \"Apple A18 Pro\" { return .generic }\n        switch appleSiliconGeneration(in: brand) {",
-                '        if brand == "Apple A18 Pro" { return .generic }\n'
-                '        if brand.range(of: "Intel", options: .caseInsensitive) != nil { return .intel }\n'
-                "        switch appleSiliconGeneration(in: brand) {",
-            )
-            replace_exact(
-                "Sources/Vorssaint/Services/Metrics/TemperatureSensorSelector.swift",
-                "        case .appleM1Family, .appleM2Family, .appleM3Family, .appleM4Family,\n"
-                "             .appleM4ProFamily, .appleM4MaxFamily, .appleM5Family:\n"
-                "            return true",
-                "        case .appleM1Family, .appleM2Family, .appleM3Family, .appleM4Family,\n"
-                "             .appleM4ProFamily, .appleM4MaxFamily, .appleM5Family, .intel:\n"
-                "            return true",
-            )
-            replace_exact(
-                "Sources/Vorssaint/Services/Metrics/TemperatureSensorSelector.swift",
-                "        case .appleM5Family:\n            return appleM5CPUCoreKeys.contains(key)",
-                "        case .appleM5Family:\n            return appleM5CPUCoreKeys.contains(key)\n"
-                "        case .intel:\n            return intelCPUCoreKeys.contains(key)",
-            )
-            replace_exact(
-                "Sources/Vorssaint/Services/Metrics/TemperatureSensorSelector.swift",
-                '        if key.hasPrefix("Tp") || key.hasPrefix("Te") { return true }\n'
-                '        return platform == .appleM3Family && key.hasPrefix("Tf")',
-                '        if key.hasPrefix("Tp") || key.hasPrefix("Te") { return true }\n'
-                '        if platform == .intel && key.hasPrefix("TC") { return true }\n'
-                '        return platform == .appleM3Family && key.hasPrefix("Tf")',
-            )
+# 1. TemperatureSensorSelector.swift
+replace_exact(
+    "Sources/Vorssaint/Services/Metrics/TemperatureSensorSelector.swift",
+    "    case appleM5Family\n    case unmappedAppleSilicon",
+    "    case appleM5Family\n    case intel\n    case unmappedAppleSilicon",
+)
+replace_exact(
+    "Sources/Vorssaint/Services/Metrics/TemperatureSensorSelector.swift",
+    "    private static let appleM5CPUCoreKeys: Set<String> = [\n"
+    '        "Tp00", "Tp04", "Tp08", "Tp0C",\n'
+    '        "Tp0G", "Tp0K",\n'
+    '        "Tp0O", "Tp0R", "Tp0U", "Tp0X",\n'
+    '        "Tp0a", "Tp0d", "Tp0g", "Tp0j",\n'
+    '        "Tp0m", "Tp0p", "Tp0u", "Tp0y",\n'
+    "    ]",
+    "    private static let appleM5CPUCoreKeys: Set<String> = [\n"
+    '        "Tp00", "Tp04", "Tp08", "Tp0C",\n'
+    '        "Tp0G", "Tp0K",\n'
+    '        "Tp0O", "Tp0R", "Tp0U", "Tp0X",\n'
+    '        "Tp0a", "Tp0d", "Tp0g", "Tp0j",\n'
+    '        "Tp0m", "Tp0p", "Tp0u", "Tp0y",\n'
+    "    ]\n\n"
+    "    private static let intelCPUCoreKeys: Set<String> = [\n"
+    '        "TC1C", "TC2C", "TC3C", "TC4C",\n'
+    "    ]",
+)
+replace_exact(
+    "Sources/Vorssaint/Services/Metrics/TemperatureSensorSelector.swift",
+    "        if brand == \"Apple A18 Pro\" { return .generic }\n        switch appleSiliconGeneration(in: brand) {",
+    '        if brand == "Apple A18 Pro" { return .generic }\n'
+    '        if brand.range(of: "Intel", options: .caseInsensitive) != nil { return .intel }\n'
+    "        switch appleSiliconGeneration(in: brand) {",
+)
+replace_exact(
+    "Sources/Vorssaint/Services/Metrics/TemperatureSensorSelector.swift",
+    "        case .appleM1Family, .appleM2Family, .appleM3Family, .appleM4Family,\n"
+    "             .appleM4ProFamily, .appleM4MaxFamily, .appleM5Family:\n"
+    "            return true",
+    "        case .appleM1Family, .appleM2Family, .appleM3Family, .appleM4Family,\n"
+    "             .appleM4ProFamily, .appleM4MaxFamily, .appleM5Family, .intel:\n"
+    "            return true",
+)
+replace_exact(
+    "Sources/Vorssaint/Services/Metrics/TemperatureSensorSelector.swift",
+    "        case .appleM5Family:\n            return appleM5CPUCoreKeys.contains(key)",
+    "        case .appleM5Family:\n            return appleM5CPUCoreKeys.contains(key)\n"
+    "        case .intel:\n            return intelCPUCoreKeys.contains(key)",
+)
+replace_exact(
+    "Sources/Vorssaint/Services/Metrics/TemperatureSensorSelector.swift",
+    '        if key.hasPrefix("Tp") || key.hasPrefix("Te") { return true }\n'
+    '        return platform == .appleM3Family && key.hasPrefix("Tf")',
+    '        if key.hasPrefix("Tp") || key.hasPrefix("Te") { return true }\n'
+    '        if platform == .intel && key.hasPrefix("TC") { return true }\n'
+    '        return platform == .appleM3Family && key.hasPrefix("Tf")',
+)
 
-            # 2. SelfTest.swift
-            replace_exact(
-                "Sources/Vorssaint/Support/SelfTest.swift",
-                'let keys = smc.keys { $0.hasPrefix("Tp") || $0.hasPrefix("Te") || $0.hasPrefix("Tg") }',
-                'let keys = smc.keys { $0.hasPrefix("Tp") || $0.hasPrefix("Te") || $0.hasPrefix("Tg") || $0.hasPrefix("TC") || $0 == "TCGC" }',
-            )
-            replace_exact(
-                "Sources/Vorssaint/Support/SelfTest.swift",
-                'name.hasPrefix("Tp") || name.hasPrefix("Te") || name.hasPrefix("Tg")',
-                'name.hasPrefix("Tp") || name.hasPrefix("Te") || name.hasPrefix("Tg") || name.hasPrefix("TC")',
-            )
-            replace_exact(
-                "Sources/Vorssaint/Support/SelfTest.swift",
-                '} else if key.name.hasPrefix("Tg") {',
-                '} else if key.name.hasPrefix("Tg") || key.name == "TCGC" {',
-            )
+# 2. SelfTest.swift
+replace_exact(
+    "Sources/Vorssaint/Support/SelfTest.swift",
+    'let keys = smc.keys { $0.hasPrefix("Tp") || $0.hasPrefix("Te") || $0.hasPrefix("Tg") }',
+    'let keys = smc.keys { $0.hasPrefix("Tp") || $0.hasPrefix("Te") || $0.hasPrefix("Tg") || $0.hasPrefix("TC") || $0 == "TCGC" }',
+)
+replace_exact(
+    "Sources/Vorssaint/Support/SelfTest.swift",
+    'name.hasPrefix("Tp") || name.hasPrefix("Te") || name.hasPrefix("Tg")',
+    'name.hasPrefix("Tp") || name.hasPrefix("Te") || name.hasPrefix("Tg") || name.hasPrefix("TC")',
+)
+replace_exact(
+    "Sources/Vorssaint/Support/SelfTest.swift",
+    '} else if key.name.hasPrefix("Tg") {',
+    '} else if key.name.hasPrefix("Tg") || key.name == "TCGC" {',
+)
 
-            # 3. SystemMonitor.swift
-            replace_exact(
-                "Sources/Vorssaint/Services/SystemMonitor/SystemMonitor.swift",
-                '                || name.hasPrefix("Tg")',
-                '                || name.hasPrefix("Tg") || name == "TCGC"',
-            )
-            replace_exact(
-                "Sources/Vorssaint/Services/SystemMonitor/SystemMonitor.swift",
-                'gpuKeys = all.filter { $0.name.hasPrefix("Tg") }',
-                'gpuKeys = all.filter { $0.name.hasPrefix("Tg") || $0.name == "TCGC" }',
-            )
+# 3. SystemMonitor.swift
+replace_exact(
+    "Sources/Vorssaint/Services/SystemMonitor/SystemMonitor.swift",
+    '                || name.hasPrefix("Tg")',
+    '                || name.hasPrefix("Tg") || name == "TCGC"',
+)
+replace_exact(
+    "Sources/Vorssaint/Services/SystemMonitor/SystemMonitor.swift",
+    'gpuKeys = all.filter { $0.name.hasPrefix("Tg") }',
+    'gpuKeys = all.filter { $0.name.hasPrefix("Tg") || $0.name == "TCGC" }',
+)
 
-            # 4. FanControlHardware.swift
-            replace_exact(
-                "Sources/Vorssaint/Services/FanControl/FanControlHardware.swift",
-                '                || name.hasPrefix("Tg")',
-                '                || name.hasPrefix("Tg") || name == "TCGC"',
-            )
-            replace_exact(
-                "Sources/Vorssaint/Services/FanControl/FanControlHardware.swift",
-                'gpu: keys.filter { $0.name.hasPrefix("Tg") }',
-                'gpu: keys.filter { $0.name.hasPrefix("Tg") || $0.name == "TCGC" }',
-            )
-            print("All Intel sensor patches applied cleanly.")
-            PY
+# 4. FanControlHardware.swift
+replace_exact(
+    "Sources/Vorssaint/Services/FanControl/FanControlHardware.swift",
+    '                || name.hasPrefix("Tg")',
+    '                || name.hasPrefix("Tg") || name == "TCGC"',
+)
+replace_exact(
+    "Sources/Vorssaint/Services/FanControl/FanControlHardware.swift",
+    'gpu: keys.filter { $0.name.hasPrefix("Tg") }',
+    'gpu: keys.filter { $0.name.hasPrefix("Tg") || $0.name == "TCGC" }',
+)
+print("All Intel sensor patches applied cleanly.")
+PY
           fi
 
           git -C upstream diff --stat
