@@ -6,7 +6,7 @@ on:
       ref:
         description: "Upstream git ref (tag, branch, or commit SHA)"
         required: false
-        default: "v3.4.0"
+        default: "v3.4.7"
       run_signing_script:
         description: "Run Tools/setup-signing.sh (may fail on headless CI keychain)"
         required: false
@@ -29,11 +29,11 @@ jobs:
       - name: Checkout wrapper repo
         uses: actions/checkout@v4
 
-      - name: Clone upstream vorssaint-utils (v3.4.0 default)
+      - name: Clone upstream vorssaint-utils
         shell: bash
         run: |
           set -euo pipefail
-          REF="${{ inputs.ref || 'v3.4.0' }}"
+          REF="${{ inputs.ref || 'v3.4.7' }}"
           rm -rf upstream
           git clone --depth 1 --branch "$REF" https://github.com/vorssaint/vorssaint-utils.git upstream \
             || (git clone https://github.com/vorssaint/vorssaint-utils.git upstream && git -C upstream checkout "$REF")
@@ -84,11 +84,15 @@ jobs:
         run: |
           set -euo pipefail
 
-          PATCH_FILE="$GITHUB_WORKSPACE/patches/intel-v3.4.0.patch"
+          PATCH_FILE="$GITHUB_WORKSPACE/patches/intel-v3.4.7.patch"
+          V340_PATCH="$GITHUB_WORKSPACE/patches/intel-v3.4.0.patch"
           FALLBACK_PATCH="$GITHUB_WORKSPACE/patches/intel-x86_64.patch"
           if [ -f "$PATCH_FILE" ]; then
             echo "Applying committed $PATCH_FILE"
             git -C upstream apply --index "$PATCH_FILE"
+          elif [ -f "$V340_PATCH" ]; then
+            echo "Applying committed $V340_PATCH"
+            git -C upstream apply --index "$V340_PATCH"
           elif [ -f "$FALLBACK_PATCH" ]; then
             echo "Applying committed $FALLBACK_PATCH"
             git -C upstream apply --index "$FALLBACK_PATCH"
@@ -140,15 +144,6 @@ jobs:
           )
           replace_exact(
               "Sources/Vorssaint/Services/Metrics/TemperatureSensorSelector.swift",
-              "        case .appleM1Family, .appleM2Family, .appleM3Family, .appleM4Family,\n"
-              "             .appleM4ProFamily, .appleM4MaxFamily, .appleM5Family:\n"
-              "            return true",
-              "        case .appleM1Family, .appleM2Family, .appleM3Family, .appleM4Family,\n"
-              "             .appleM4ProFamily, .appleM4MaxFamily, .appleM5Family, .intel:\n"
-              "            return true",
-          )
-          replace_exact(
-              "Sources/Vorssaint/Services/Metrics/TemperatureSensorSelector.swift",
               "        case .appleM5Family:\n            return appleM5CPUCoreKeys.contains(key)",
               "        case .appleM5Family:\n            return appleM5CPUCoreKeys.contains(key)\n"
               "        case .intel:\n            return intelCPUCoreKeys.contains(key)",
@@ -161,6 +156,35 @@ jobs:
               '        if platform == .intel && key.hasPrefix("TC") { return true }\n'
               '        return platform == .appleM3Family && key.hasPrefix("Tf")',
           )
+
+          # Brace-scoped hasCPUCoreSet update so extra Apple cases in v3.4.7 do not break it
+          sel_path = upstream / "Sources/Vorssaint/Services/Metrics/TemperatureSensorSelector.swift"
+          sel_text = sel_path.read_text(encoding="utf-8")
+          marker = "static func hasCPUCoreSet("
+          start = sel_text.find(marker)
+          if start != -1 and ".intel" not in sel_text[start:start + 400]:
+              brace_open = sel_text.find("{", start)
+              depth = 0
+              end = None
+              for i in range(brace_open, len(sel_text)):
+                  if sel_text[i] == "{":
+                      depth += 1
+                  elif sel_text[i] == "}":
+                      depth -= 1
+                      if depth == 0:
+                          end = i + 1
+                          break
+              if end is not None:
+                  block = sel_text[start:end]
+                  ret_idx = block.rfind("return true")
+                  if ret_idx != -1:
+                      lines = block[:ret_idx].splitlines(keepends=True)
+                      for i in range(len(lines) - 1, -1, -1):
+                          if "case " in lines[i] and lines[i].rstrip().endswith(":"):
+                              lines[i] = lines[i].rstrip()[:-1] + ", .intel:\n"
+                              sel_text = sel_text[:start] + "".join(lines) + block[ret_idx:] + sel_text[end:]
+                              sel_path.write_text(sel_text, encoding="utf-8")
+                              break
 
           replace_exact(
               "Sources/Vorssaint/Support/SelfTest.swift",
@@ -206,12 +230,48 @@ jobs:
 
           git -C upstream diff --stat
 
-      - name: Inspect CoreAudio process-tap gate in v3.4.0
+      - name: Inspect CoreAudio process-tap gate
         shell: bash
         run: |
           set -euo pipefail
           git -C upstream grep -n 'AudioHardwareCreateProcessTap\|AudioHardwareDestroyProcessTap\|Process tap required at launch' || true
           grep -n 'AudioHardwareCreateProcessTap\|AudioHardwareDestroyProcessTap\|Process tap required at launch' upstream/build.sh || true
+
+      - name: Patch CoreAudioTapCompat.h for x86_64
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'EOF'
+          from pathlib import Path
+
+          hdr = Path("upstream/Sources/CoreAudioTapCompat/include/CoreAudioTapCompat.h")
+          if not hdr.exists():
+              print("CoreAudioTapCompat.h not present; skipping")
+              raise SystemExit(0)
+
+          text = hdr.read_text(encoding="utf-8")
+          target = "if (AudioHardwareCreateProcessTap(description, &tap) != noErr || tap == kAudioObjectUnknown) return nil;"
+          replacement = (
+              "#if defined(__x86_64__)\n"
+              "    (void)description; (void)tap;\n"
+              "    return nil;\n"
+              "#else\n"
+              "    " + target + "\n"
+              "#endif"
+          )
+
+          if "#if defined(__x86_64__)" in text and "AudioHardwareCreateProcessTap" in text:
+              print("OK: CoreAudioTapCompat.h already guarded")
+          elif target in text:
+              hdr.write_text(text.replace(target, replacement, 1), encoding="utf-8")
+              print("PATCHED: CoreAudioTapCompat.h for x86_64")
+          else:
+              print("WARN: Target line not found in CoreAudioTapCompat.h; lines 35-75:")
+              lines = text.splitlines()
+              for idx in range(34, min(len(lines), 75)):
+                  print(f"  {idx + 1}: {lines[idx]}")
+          EOF
+          git -C upstream diff --stat
 
       - name: Optional local signing setup
         if: ${{ inputs.run_signing_script == true }}
@@ -239,6 +299,8 @@ jobs:
 
           for rel, fallback_ret in targets:
               path = upstream / rel
+              if not path.exists():
+                  continue
               lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
               out = []
               i = 0
@@ -307,13 +369,13 @@ jobs:
           set -euo pipefail
           SHA="$(cat upstream-sha.txt)"
           mkdir -p dist
-          ditto -c -k --sequesterRsrc --keepParent upstream/build/stage/Vorssaint.app "dist/Vorssaint-v3.4.0-x86_64-${SHA}.app.zip"
-          shasum -a 256 "dist/Vorssaint-v3.4.0-x86_64-${SHA}.app.zip" > "dist/Vorssaint-v3.4.0-x86_64-${SHA}.app.zip.sha256"
+          ditto -c -k --sequesterRsrc --keepParent upstream/build/stage/Vorssaint.app "dist/Vorssaint-x86_64-${SHA}.app.zip"
+          shasum -a 256 "dist/Vorssaint-x86_64-${SHA}.app.zip" > "dist/Vorssaint-x86_64-${SHA}.app.zip.sha256"
 
       - name: Upload app artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Vorssaint-v3.4.0-macos-15-intel
+          name: Vorssaint-macos-15-intel
           path: |
             dist/Vorssaint-*.app.zip
             dist/Vorssaint-*.app.zip.sha256
