@@ -142,6 +142,43 @@ jobs:
               '        if brand.range(of: "Intel", options: .caseInsensitive) != nil { return .intel }\n'
               "        switch appleSiliconGeneration(in: brand) {",
           )
+
+          # Brace-scoped hasCPUCoreSet update so extra Apple cases do not break it
+          sel_path = upstream / "Sources/Vorssaint/Services/Metrics/TemperatureSensorSelector.swift"
+          sel_text = sel_path.read_text(encoding="utf-8")
+          fn_marker = "static func hasCPUCoreSet("
+          fn_start = sel_text.find(fn_marker)
+          assert fn_start != -1, "hasCPUCoreSet not found"
+
+          brace_open = sel_text.find("{", fn_start)
+          assert brace_open != -1, "hasCPUCoreSet opening brace not found"
+
+          depth = 0
+          fn_end = None
+          for i in range(brace_open, len(sel_text)):
+              ch = sel_text[i]
+              if ch == "{":
+                  depth += 1
+              elif ch == "}":
+                  depth -= 1
+                  if depth == 0:
+                      fn_end = i + 1
+                      break
+          assert fn_end is not None, "hasCPUCoreSet closing brace not found"
+
+          fn_body = sel_text[fn_start:fn_end]
+          if ".intel" not in fn_body:
+              ret_idx = fn_body.find("return true")
+              assert ret_idx != -1, f"return true not found in hasCPUCoreSet:\n{fn_body}"
+              prefix = fn_body[:ret_idx]
+              colon_idx = prefix.rfind(":")
+              assert colon_idx != -1, f"case colon not found in hasCPUCoreSet:\n{fn_body}"
+              patched_fn = prefix[:colon_idx] + ", .intel:" + fn_body[colon_idx + 1:]
+              assert ".intel" in patched_fn, "Failed to insert .intel into hasCPUCoreSet"
+              sel_text = sel_text[:fn_start] + patched_fn + sel_text[fn_end:]
+              sel_path.write_text(sel_text, encoding="utf-8")
+              print("PATCHED: hasCPUCoreSet includes .intel")
+
           replace_exact(
               "Sources/Vorssaint/Services/Metrics/TemperatureSensorSelector.swift",
               "        case .appleM5Family:\n            return appleM5CPUCoreKeys.contains(key)",
@@ -156,35 +193,6 @@ jobs:
               '        if platform == .intel && key.hasPrefix("TC") { return true }\n'
               '        return platform == .appleM3Family && key.hasPrefix("Tf")',
           )
-
-          # Brace-scoped hasCPUCoreSet update so extra Apple cases in v3.4.7 do not break it
-          sel_path = upstream / "Sources/Vorssaint/Services/Metrics/TemperatureSensorSelector.swift"
-          sel_text = sel_path.read_text(encoding="utf-8")
-          marker = "static func hasCPUCoreSet("
-          start = sel_text.find(marker)
-          if start != -1 and ".intel" not in sel_text[start:start + 400]:
-              brace_open = sel_text.find("{", start)
-              depth = 0
-              end = None
-              for i in range(brace_open, len(sel_text)):
-                  if sel_text[i] == "{":
-                      depth += 1
-                  elif sel_text[i] == "}":
-                      depth -= 1
-                      if depth == 0:
-                          end = i + 1
-                          break
-              if end is not None:
-                  block = sel_text[start:end]
-                  ret_idx = block.rfind("return true")
-                  if ret_idx != -1:
-                      lines = block[:ret_idx].splitlines(keepends=True)
-                      for i in range(len(lines) - 1, -1, -1):
-                          if "case " in lines[i] and lines[i].rstrip().endswith(":"):
-                              lines[i] = lines[i].rstrip()[:-1] + ", .intel:\n"
-                              sel_text = sel_text[:start] + "".join(lines) + block[ret_idx:] + sel_text[end:]
-                              sel_path.write_text(sel_text, encoding="utf-8")
-                              break
 
           replace_exact(
               "Sources/Vorssaint/Support/SelfTest.swift",
@@ -229,6 +237,13 @@ jobs:
           fi
 
           git -C upstream diff --stat
+
+      - name: Verify Intel sensor switches before build
+        shell: bash
+        run: |
+          set -euo pipefail
+          git -C upstream grep -n '\.intel' Sources/Vorssaint/Services/Metrics/TemperatureSensorSelector.swift
+          git -C upstream grep -n 'TCGC' Sources/
 
       - name: Inspect CoreAudio process-tap gate
         shell: bash
