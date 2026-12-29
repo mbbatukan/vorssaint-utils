@@ -12,11 +12,6 @@ on:
         required: false
         type: boolean
         default: false
-  push:
-    tags:
-      - "v*-intel*"
-  schedule:
-    - cron: "0 6 * * 1"
 
 permissions:
   contents: write
@@ -56,12 +51,10 @@ jobs:
           python3 - <<'EOF'
           import re
           from pathlib import Path
-
           p = Path("upstream/build.sh")
           text = p.read_text(encoding="utf-8")
           old = 'TARGET="arm64-apple-macosx14.0"'
           new = 'TARGET="x86_64-apple-macosx15.0"'
-
           if new in text:
               print("OK: build.sh already targets x86_64-apple-macosx15.0")
           elif old in text:
@@ -83,7 +76,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
           PATCH_FILE="$GITHUB_WORKSPACE/patches/intel-v3.4.7.patch"
           V340_PATCH="$GITHUB_WORKSPACE/patches/intel-v3.4.0.patch"
           FALLBACK_PATCH="$GITHUB_WORKSPACE/patches/intel-x86_64.patch"
@@ -99,9 +91,7 @@ jobs:
           else
             cat <<'EOF' > /tmp/patch_intel_sensors.py
           from pathlib import Path
-
           upstream = Path("upstream")
-
           def replace_exact(rel: str, old: str, new: str) -> None:
               p = upstream / rel
               text = p.read_text(encoding="utf-8")
@@ -133,6 +123,7 @@ jobs:
               "    ]\n\n"
               "    private static let intelCPUCoreKeys: Set<String> = [\n"
               '        "TC1C", "TC2C", "TC3C", "TC4C",\n'
+              '        "TC0D", "TC0E", "TC0F", "TC0H", "TC0P", "TC0T", "TC0p", "TCAD",\n'
               "    ]",
           )
           replace_exact(
@@ -149,10 +140,8 @@ jobs:
           fn_marker = "static func hasCPUCoreSet("
           fn_start = sel_text.find(fn_marker)
           assert fn_start != -1, "hasCPUCoreSet not found"
-
           brace_open = sel_text.find("{", fn_start)
           assert brace_open != -1, "hasCPUCoreSet opening brace not found"
-
           depth = 0
           fn_end = None
           for i in range(brace_open, len(sel_text)):
@@ -165,7 +154,6 @@ jobs:
                       fn_end = i + 1
                       break
           assert fn_end is not None, "hasCPUCoreSet closing brace not found"
-
           fn_body = sel_text[fn_start:fn_end]
           if ".intel" not in fn_body:
               ret_idx = fn_body.find("return true")
@@ -193,49 +181,45 @@ jobs:
               '        if platform == .intel && key.hasPrefix("TC") { return true }\n'
               '        return platform == .appleM3Family && key.hasPrefix("Tf")',
           )
-
           replace_exact(
               "Sources/Vorssaint/Support/SelfTest.swift",
               'let keys = smc.keys { $0.hasPrefix("Tp") || $0.hasPrefix("Te") || $0.hasPrefix("Tg") }',
-              'let keys = smc.keys { $0.hasPrefix("Tp") || $0.hasPrefix("Te") || $0.hasPrefix("Tg") || $0.hasPrefix("TC") || $0 == "TCGC" }',
+              'let keys = smc.keys { $0.hasPrefix("Tp") || $0.hasPrefix("Te") || $0.hasPrefix("Tg") || $0.hasPrefix("TG") || $0.hasPrefix("TC") || $0 == "TCGC" }',
           )
           replace_exact(
               "Sources/Vorssaint/Support/SelfTest.swift",
               'name.hasPrefix("Tp") || name.hasPrefix("Te") || name.hasPrefix("Tg")',
-              'name.hasPrefix("Tp") || name.hasPrefix("Te") || name.hasPrefix("Tg") || name.hasPrefix("TC")',
+              'name.hasPrefix("Tp") || name.hasPrefix("Te") || name.hasPrefix("Tg") || name.hasPrefix("TG") || name.hasPrefix("TC")',
           )
           replace_exact(
               "Sources/Vorssaint/Support/SelfTest.swift",
               '} else if key.name.hasPrefix("Tg") {',
-              '} else if key.name.hasPrefix("Tg") || key.name == "TCGC" {',
+              '} else if key.name.hasPrefix("Tg") || key.name.hasPrefix("TG") || key.name == "TCGC" {',
           )
-
           replace_exact(
               "Sources/Vorssaint/Services/SystemMonitor/SystemMonitor.swift",
               '                || name.hasPrefix("Tg")',
-              '                || name.hasPrefix("Tg") || name == "TCGC"',
+              '                || name.hasPrefix("Tg") || name.hasPrefix("TG") || name == "TCGC"',
           )
           replace_exact(
               "Sources/Vorssaint/Services/SystemMonitor/SystemMonitor.swift",
               'gpuKeys = all.filter { $0.name.hasPrefix("Tg") }',
-              'gpuKeys = all.filter { $0.name.hasPrefix("Tg") || $0.name == "TCGC" }',
+              'gpuKeys = all.filter { $0.name.hasPrefix("Tg") || $0.name.hasPrefix("TG") || $0.name == "TCGC" }',
           )
-
           replace_exact(
               "Sources/Vorssaint/Services/FanControl/FanControlHardware.swift",
               '                || name.hasPrefix("Tg")',
-              '                || name.hasPrefix("Tg") || name == "TCGC"',
+              '                || name.hasPrefix("Tg") || name.hasPrefix("TG") || name == "TCGC"',
           )
           replace_exact(
               "Sources/Vorssaint/Services/FanControl/FanControlHardware.swift",
               'gpu: keys.filter { $0.name.hasPrefix("Tg") }',
-              'gpu: keys.filter { $0.name.hasPrefix("Tg") || $0.name == "TCGC" }',
+              'gpu: keys.filter { $0.name.hasPrefix("Tg") || $0.name.hasPrefix("TG") || $0.name == "TCGC" }',
           )
           print("All Intel sensor patches applied cleanly.")
           EOF
             python3 /tmp/patch_intel_sensors.py
           fi
-
           git -C upstream diff --stat
 
       - name: Verify Intel sensor switches before build
@@ -243,7 +227,7 @@ jobs:
         run: |
           set -euo pipefail
           git -C upstream grep -n '\.intel' Sources/Vorssaint/Services/Metrics/TemperatureSensorSelector.swift
-          git -C upstream grep -n 'TCGC' Sources/
+          git -C upstream grep -n 'TC0P\|TCGC\|hasPrefix("TG")' Sources/
 
       - name: Inspect CoreAudio process-tap gate
         shell: bash
@@ -258,12 +242,10 @@ jobs:
           set -euo pipefail
           python3 - <<'EOF'
           from pathlib import Path
-
           hdr = Path("upstream/Sources/CoreAudioTapCompat/include/CoreAudioTapCompat.h")
           if not hdr.exists():
               print("CoreAudioTapCompat.h not present; skipping")
               raise SystemExit(0)
-
           text = hdr.read_text(encoding="utf-8")
           target = "if (AudioHardwareCreateProcessTap(description, &tap) != noErr || tap == kAudioObjectUnknown) return nil;"
           replacement = (
@@ -274,7 +256,6 @@ jobs:
               "    " + target + "\n"
               "#endif"
           )
-
           if "#if defined(__x86_64__)" in text and "AudioHardwareCreateProcessTap" in text:
               print("OK: CoreAudioTapCompat.h already guarded")
           elif target in text:
@@ -304,14 +285,12 @@ jobs:
           set -euo pipefail
           python3 - <<'EOF'
           from pathlib import Path
-
           upstream = Path("upstream")
           targets = [
               ("Sources/Vorssaint/Services/Audio/AppVolumeMixer.swift", "return nil"),
               ("Sources/Vorssaint/Services/Notch/NotchAudioLevelService.swift", "return false"),
               ("Sources/Vorssaint/Services/Recorder/RecorderSystemAudioTap.swift", "return"),
           ]
-
           for rel, fallback_ret in targets:
               path = upstream / rel
               if not path.exists():
