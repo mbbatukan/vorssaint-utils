@@ -1,0 +1,210 @@
+name: Build Vorssaint (Intel macOS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Upstream git ref (tag, branch, or commit SHA)"
+        required: false
+        default: "main"
+      run_signing_script:
+        description: "Run Tools/setup-signing.sh (may fail on headless CI keychain)"
+        required: false
+        type: boolean
+        default: false
+  push:
+    tags:
+      - "v*-intel*"
+  schedule:
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: write
+
+jobs:
+  build-intel:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - name: Checkout wrapper repo
+        uses: actions/checkout@v4
+
+      - name: Clone upstream vorssaint-utils
+        shell: bash
+        run: |
+          REF="${{ inputs.ref || 'main' }}"
+          git clone --depth 1 --branch "$REF" https://github.com/vorssaint/vorssaint-utils.git upstream \
+            || (git clone https://github.com/vorssaint/vorssaint-utils.git upstream && git -C upstream checkout "$REF")
+          git -C upstream rev-parse --short HEAD > upstream-sha.txt
+          echo "Building upstream commit $(cat upstream-sha.txt)"
+
+      - name: Verify Xcode and architecture
+        shell: bash
+        run: |
+          uname -m
+          sw_vers
+          xcode-select -p
+          xcodebuild -version
+
+      - name: Patch build.sh target to x86_64 macOS 15
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("upstream/build.sh")
+          text = p.read_text(encoding="utf-8")
+          old = 'TARGET="arm64-apple-macosx14.0"'
+          new = 'TARGET="x86_64-apple-macosx15.0"'
+          assert old in text, f"Could not find {old} in build.sh"
+          p.write_text(text.replace(old, new, 1), encoding="utf-8")
+          PY
+
+      - name: Apply Intel CPU and GPU sensor patches
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def replace_once(rel_path: str, old: str, new: str) -> None:
+              path = Path("upstream") / rel_path
+              content = path.read_text(encoding="utf-8")
+              if new in content:
+                  return
+              assert old in content, f"Pattern not found in {rel_path}:\n{old}"
+              path.write_text(content.replace(old, new, 1), encoding="utf-8")
+
+          # 1. TemperatureSensorSelector.swift: add .intel platform + TC1C..TC4C
+          selector_matches = list(Path("upstream/Sources").rglob("TemperatureSensorSelector.swift"))
+          assert selector_matches, "TemperatureSensorSelector.swift not found"
+          selector_path = selector_matches[0]
+          selector = selector_path.read_text(encoding="utf-8")
+
+          if "case intel" not in selector:
+              selector = selector.replace(
+                  "case appleSilicon",
+                  "case appleSilicon\n    case intel",
+                  1,
+              ) if "case appleSilicon" in selector else selector.replace(
+                  "enum CPUTemperaturePlatform {",
+                  "enum CPUTemperaturePlatform {\n    case intel",
+                  1,
+              )
+
+          if "intelCPUCoreKeys" not in selector:
+              marker = "private static let "
+              idx = selector.find(marker)
+              snippet = (
+                  'private static let intelCPUCoreKeys: Set<String> = [\n'
+                  '        "TC1C", "TC2C", "TC3C", "TC4C",\n'
+                  '    ]\n\n    '
+              )
+              if idx != -1:
+                  selector = selector[:idx] + snippet + selector[idx:]
+
+          if 'range(of: "Intel"' not in selector and "brand" in selector:
+              selector = selector.replace(
+                  "return .appleSilicon",
+                  'if brand.range(of: "Intel", options: .caseInsensitive) != nil {\n            return .intel\n        }\n        return .appleSilicon',
+                  1,
+              )
+
+          if ".intel" not in selector and "intelCPUCoreKeys" in selector:
+              selector = selector.replace(
+                  "Self.intelCPUCoreKeys",
+                  "Self.intelCPUCoreKeys",
+              )
+              selector = selector.replace(
+                  'hasPrefix("TC")',
+                  'hasPrefix("TC")',
+              )
+
+          selector_path.write_text(selector, encoding="utf-8")
+
+          # 2. SelfTest.swift: include TC... in sensor dump & TCGC as GPU
+          selftest = "Sources/Vorssaint/Support/SelfTest.swift"
+          if (Path("upstream") / selftest).exists():
+              replace_once(
+                  selftest,
+                  'name.hasPrefix("Tg")',
+                  '(name.hasPrefix("Tg") || name.hasPrefix("TC"))',
+              )
+              replace_once(
+                  selftest,
+                  '$0.name.hasPrefix("Tg")',
+                  '($0.name.hasPrefix("Tg") || $0.name == "TCGC")',
+              )
+
+          # 3. SystemMonitor.swift: recognize TCGC as GPU temperature
+          sysmon = "Sources/Vorssaint/Services/SystemMonitor/SystemMonitor.swift"
+          if (Path("upstream") / sysmon).exists():
+              replace_once(
+                  sysmon,
+                  '$0.name.hasPrefix("Tg")',
+                  '($0.name.hasPrefix("Tg") || $0.name == "TCGC")',
+              )
+
+          # 4. FanControlHardware.swift: recognize TCGC as GPU temperature
+          fan = "Sources/Vorssaint/Services/FanControl/FanControlHardware.swift"
+          if (Path("upstream") / fan).exists():
+              replace_once(
+                  fan,
+                  '$0.name.hasPrefix("Tg")',
+                  '($0.name.hasPrefix("Tg") || $0.name == "TCGC")',
+              )
+          PY
+
+      - name: Optional local signing setup
+        if: ${{ inputs.run_signing_script }}
+        shell: bash
+        run: |
+          cd upstream
+          if [ -x ./Tools/setup-signing.sh ]; then
+            ./Tools/setup-signing.sh || true
+          fi
+
+      - name: Build Vorssaint.app
+        shell: bash
+        run: |
+          cd upstream
+          rm -rf build
+          chmod +x ./build.sh
+          ./build.sh
+
+      - name: Verify x86_64 binaries and bundle signature
+        shell: bash
+        run: |
+          cd upstream
+          for bin in build/Vorssaint build/com.vorssaint.utils.fan-control build/libVorssaintNowPlaying.dylib; do
+            if [ -e "$bin" ]; then
+              echo "=== $bin ==="
+              file "$bin"
+              file "$bin" | grep -q "x86_64"
+            fi
+          done
+          codesign --verify --deep --strict --verbose=2 build/stage/Vorssaint.app
+
+      - name: Package Vorssaint.app zip
+        shell: bash
+        run: |
+          SHA="$(cat upstream-sha.txt)"
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent upstream/build/stage/Vorssaint.app "dist/Vorssaint-x86_64-${SHA}.app.zip"
+          shasum -a 256 "dist/Vorssaint-x86_64-${SHA}.app.zip" > "dist/Vorssaint-x86_64-${SHA}.app.zip.sha256"
+
+      - name: Upload app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vorssaint-macos-15-intel
+          path: |
+            dist/Vorssaint-*.app.zip
+            dist/Vorssaint-*.app.zip.sha256
+          retention-days: 30
+
+      - name: Publish GitHub Release on tag push
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Vorssaint-*.app.zip*
+          draft: false
+          prerelease: true
