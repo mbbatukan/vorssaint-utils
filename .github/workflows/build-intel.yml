@@ -32,7 +32,9 @@ jobs:
       - name: Clone upstream vorssaint-utils
         shell: bash
         run: |
+          set -euo pipefail
           REF="${{ inputs.ref || 'main' }}"
+          rm -rf upstream
           git clone --depth 1 --branch "$REF" https://github.com/vorssaint/vorssaint-utils.git upstream \
             || (git clone https://github.com/vorssaint/vorssaint-utils.git upstream && git -C upstream checkout "$REF")
           git -C upstream rev-parse --short HEAD > upstream-sha.txt
@@ -41,6 +43,7 @@ jobs:
       - name: Verify Xcode and architecture
         shell: bash
         run: |
+          set -euo pipefail
           uname -m
           sw_vers
           xcode-select -p
@@ -49,6 +52,7 @@ jobs:
       - name: Patch build.sh target to x86_64 macOS 15
         shell: bash
         run: |
+          set -euo pipefail
           python3 - <<'PY'
           import re
           from pathlib import Path
@@ -79,8 +83,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          PATCH_FILE="$GITHUB_WORKSPACE/patches/intel-x86_64.patch"
 
+          PATCH_FILE="$GITHUB_WORKSPACE/patches/intel-x86_64.patch"
           if [ -f "$PATCH_FILE" ]; then
             echo "Applying committed $PATCH_FILE"
             git -C upstream apply --index "$PATCH_FILE"
@@ -124,7 +128,6 @@ jobs:
 
               return text, count
 
-          # 1. TemperatureSensorSelector.swift
           selector_matches = list((upstream / "Sources").rglob("TemperatureSensorSelector.swift"))
           assert selector_matches, "TemperatureSensorSelector.swift not found"
           selector_path = selector_matches[0]
@@ -153,7 +156,6 @@ jobs:
               selector_path.write_text(selector, encoding="utf-8")
               print(f"UPDATED (partial): {selector_path.relative_to(upstream)}")
 
-          # 2. SelfTest.swift
           selftest_path = upstream / "Sources/Vorssaint/Support/SelfTest.swift"
           if selftest_path.exists():
               text = selftest_path.read_text(encoding="utf-8")
@@ -163,12 +165,14 @@ jobs:
               if "TCGC" not in text:
                   text, c = add_tcgc_to_gpu_filter(text)
                   if c == 0:
-                      print("WARN: SelfTest.swift needs manual TCGC check")
+                      print("WARN: SelfTest.swift needs manual TCGC check; printing relevant lines:")
+                      for i, line in enumerate(text.splitlines(), 1):
+                          if any(k in line for k in ("Tg", "TCGC", "gpu", "SensorDump")):
+                              print(f"  SelfTest.swift:{i}: {line}")
               if text != orig:
                   selftest_path.write_text(text, encoding="utf-8")
                   print("PATCHED: Sources/Vorssaint/Support/SelfTest.swift")
 
-          # 3 & 4. SystemMonitor.swift & FanControlHardware.swift
           for rel in (
               "Sources/Vorssaint/Services/SystemMonitor/SystemMonitor.swift",
               "Sources/Vorssaint/Services/FanControl/FanControlHardware.swift",
@@ -187,12 +191,7 @@ jobs:
           PY
           fi
 
-          # Guard against the earlier broken syntax
-          if git -C upstream grep -n 'key\.(' Sources/; then
-            echo "Found broken key.( syntax"
-            exit 1
-          fi
-
+          ! git -C upstream grep -n 'key\.(' Sources/
           echo "=== git diff ==="
           git -C upstream diff --stat || true
 
@@ -200,6 +199,7 @@ jobs:
         if: ${{ inputs.run_signing_script }}
         shell: bash
         run: |
+          set -euo pipefail
           cd upstream
           if [ -x ./Tools/setup-signing.sh ]; then
             ./Tools/setup-signing.sh || true
@@ -208,6 +208,7 @@ jobs:
       - name: Build Vorssaint.app
         shell: bash
         run: |
+          set -euo pipefail
           cd upstream
           rm -rf build
           chmod +x ./build.sh
@@ -216,6 +217,7 @@ jobs:
       - name: Verify x86_64 binaries and bundle signature
         shell: bash
         run: |
+          set -euo pipefail
           cd upstream
           for bin in build/Vorssaint build/com.vorssaint.utils.fan-control build/libVorssaintNowPlaying.dylib; do
             if [ -e "$bin" ]; then
@@ -229,6 +231,7 @@ jobs:
       - name: Package Vorssaint.app zip
         shell: bash
         run: |
+          set -euo pipefail
           SHA="$(cat upstream-sha.txt)"
           mkdir -p dist
           ditto -c -k --sequesterRsrc --keepParent upstream/build/stage/Vorssaint.app "dist/Vorssaint-x86_64-${SHA}.app.zip"
