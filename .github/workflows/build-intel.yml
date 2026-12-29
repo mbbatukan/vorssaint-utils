@@ -78,120 +78,121 @@ jobs:
       - name: Apply Intel CPU and GPU sensor patches
         shell: bash
         run: |
-          if [ -f patches/intel-x86_64.patch ]; then
-            echo "Applying committed patches/intel-x86_64.patch"
-            git -C upstream apply --index "../patches/intel-x86_64.patch"
+          set -euo pipefail
+          PATCH_FILE="$GITHUB_WORKSPACE/patches/intel-x86_64.patch"
+
+          if [ -f "$PATCH_FILE" ]; then
+            echo "Applying committed $PATCH_FILE"
+            git -C upstream apply --index "$PATCH_FILE"
           else
             echo "No patches/intel-x86_64.patch found; running safe fallback patcher"
             python3 - <<'PY'
-            import re
-            from pathlib import Path
+          import re
+          from pathlib import Path
 
-            upstream = Path("upstream")
+          upstream = Path("upstream")
 
-            def add_prefix_tc(text: str) -> str:
-                # Handles both `x.hasPrefix("Tg")` and `x.prop.hasPrefix("Tg")` cleanly
-                pattern = re.compile(
-                    r'(?<![A-Za-z0-9_.\])])((?:\$\d+|[A-Za-z_]\w*)(?:\.[A-Za-z_]\w*)?)\.hasPrefix\("Tg"\)'
-                )
-                def repl(m: re.Match) -> str:
-                    recv = m.group(1)
-                    return f'({recv}.hasPrefix("Tg") || {recv}.hasPrefix("TC"))'
-                return pattern.sub(repl, text)
+          def add_prefix_tc(text: str) -> str:
+              pattern = re.compile(
+                  r'(?<![A-Za-z0-9_.\])])((?:\$\d+|[A-Za-z_]\w*)(?:\.[A-Za-z_]\w*)?)\.hasPrefix\("Tg"\)'
+              )
+              def repl(m: re.Match) -> str:
+                  recv = m.group(1)
+                  return f'({recv}.hasPrefix("Tg") || {recv}.hasPrefix("TC"))'
+              return pattern.sub(repl, text)
 
-            def add_tcgc_to_gpu_filter(text: str) -> tuple[str, int]:
-                count = 0
+          def add_tcgc_to_gpu_filter(text: str) -> tuple[str, int]:
+              count = 0
 
-                # Pattern A: $0.name.hasPrefix("Tg") / sensor.key.hasPrefix("Tg")
-                pat_prop = re.compile(
-                    r'(?<![A-Za-z0-9_.\])])((\$\d+|[A-Za-z_]\w*)\.([A-Za-z_]\w*)\.hasPrefix\("Tg"\))'
-                )
-                def repl_prop(m: re.Match) -> str:
-                    nonlocal count
-                    count += 1
-                    expr, recv, prop = m.group(1), m.group(2), m.group(3)
-                    return f'({expr} || {recv}.{prop} == "TCGC")'
-                text = pat_prop.sub(repl_prop, text)
+              pat_prop = re.compile(
+                  r'(?<![A-Za-z0-9_.\])])((\$\d+|[A-Za-z_]\w*)\.([A-Za-z_]\w*)\.hasPrefix\("Tg"\))'
+              )
+              def repl_prop(m: re.Match) -> str:
+                  nonlocal count
+                  count += 1
+                  expr, recv, prop = m.group(1), m.group(2), m.group(3)
+                  return f'({expr} || {recv}.{prop} == "TCGC")'
+              text = pat_prop.sub(repl_prop, text)
 
-                # Pattern B: smc.keys { $0.hasPrefix("Tg") }
-                pat_ bare = re.compile(r'(?<![A-Za-z0-9_.\])])((\$\d+)\.hasPrefix\("Tg"\))')
-                def repl_bare(m: re.Match) -> str:
-                    nonlocal count
-                    count += 1
-                    expr, recv = m.group(1), m.group(2)
-                    return f'({expr} || {recv}.hasPrefix("TCGC"))'
-                text = pat_bare.sub(repl_bare, text)
+              pat_bare = re.compile(r'(?<![A-Za-z0-9_.\])])((\$\d+)\.hasPrefix\("Tg"\))')
+              def repl_bare(m: re.Match) -> str:
+                  nonlocal count
+                  count += 1
+                  expr, recv = m.group(1), m.group(2)
+                  return f'({expr} || {recv}.hasPrefix("TCGC"))'
+              text = pat_bare.sub(repl_bare, text)
 
-                return text, count
+              return text, count
 
-            # 1. TemperatureSensorSelector.swift (inspect & conservatively patch)
-            selector_matches = list((upstream / "Sources").rglob("TemperatureSensorSelector.swift"))
-            assert selector_matches, "TemperatureSensorSelector.swift not found"
-            selector_path = selector_matches[0]
-            selector = selector_path.read_text(encoding="utf-8")
-            orig_selector = selector
+          # 1. TemperatureSensorSelector.swift
+          selector_matches = list((upstream / "Sources").rglob("TemperatureSensorSelector.swift"))
+          assert selector_matches, "TemperatureSensorSelector.swift not found"
+          selector_path = selector_matches[0]
+          selector = selector_path.read_text(encoding="utf-8")
+          orig_selector = selector
 
-            if "case intel" not in selector and "enum CPUTemperaturePlatform" in selector:
-                selector = re.sub(
-                    r'(case\s+appleSilicon\b[^\n]*)',
-                    r'\1\n    case intel',
-                    selector,
-                    count=1,
-                )
+          if "case intel" not in selector and "enum CPUTemperaturePlatform" in selector:
+              selector = re.sub(
+                  r'(case\s+appleSilicon\b[^\n]*)',
+                  r'\1\n    case intel',
+                  selector,
+                  count=1,
+              )
 
-            if "intelCPUCoreKeys" not in selector:
-                snippet = (
-                    '    private static let intelCPUCoreKeys: Set<String> = [\n'
-                    '        "TC1C", "TC2C", "TC3C", "TC4C",\n'
-                    '    ]\n\n'
-                )
-                m = re.search(r'^\s*(?:private\s+static\s+let|static\s+let)\s+\w+', selector, re.M)
-                if m:
-                    selector = selector[:m.start()] + snippet + selector[m.start():]
+          if "intelCPUCoreKeys" not in selector:
+              snippet = (
+                  '    private static let intelCPUCoreKeys: Set<String> = [\n'
+                  '        "TC1C", "TC2C", "TC3C", "TC4C",\n'
+                  '    ]\n\n'
+              )
+              m = re.search(r'^\s*(?:private\s+static\s+let|static\s+let)\s+\w+', selector, re.M)
+              if m:
+                  selector = selector[:m.start()] + snippet + selector[m.start():]
 
-            if selector != orig_selector:
-                selector_path.write_text(selector, encoding="utf-8")
-                print(f"UPDATED (partial): {selector_path.relative_to(upstream)}")
+          if selector != orig_selector:
+              selector_path.write_text(selector, encoding="utf-8")
+              print(f"UPDATED (partial): {selector_path.relative_to(upstream)}")
 
-            # 2. SelfTest.swift
-            selftest_path = upstream / "Sources/Vorssaint/Support/SelfTest.swift"
-            if selftest_path.exists():
-                text = selftest_path.read_text(encoding="utf-8")
-                orig = text
-                if 'hasPrefix("TC")' not in text:
-                    text = add_prefix_tc(text)
-                if "TCGC" not in text:
-                    text, c = add_tcgc_to_gpu_filter(text)
-                    if c == 0:
-                        print("WARN: SelfTest.swift needs manual TCGC check; printing relevant lines:")
-                        for i, line in enumerate(text.splitlines(), 1):
-                            if any(k in line for k in ("Tg", "TCGC", "gpu", "SensorDump")):
-                                print(f"  SelfTest.swift:{i}: {line}")
-                if text != orig:
-                    selftest_path.write_text(text, encoding="utf-8")
-                    print("PATCHED: Sources/Vorssaint/Support/SelfTest.swift")
+          # 2. SelfTest.swift
+          selftest_path = upstream / "Sources/Vorssaint/Support/SelfTest.swift"
+          if selftest_path.exists():
+              text = selftest_path.read_text(encoding="utf-8")
+              orig = text
+              if 'hasPrefix("TC")' not in text:
+                  text = add_prefix_tc(text)
+              if "TCGC" not in text:
+                  text, c = add_tcgc_to_gpu_filter(text)
+                  if c == 0:
+                      print("WARN: SelfTest.swift needs manual TCGC check")
+              if text != orig:
+                  selftest_path.write_text(text, encoding="utf-8")
+                  print("PATCHED: Sources/Vorssaint/Support/SelfTest.swift")
 
-            # 3 & 4. SystemMonitor.swift & FanControlHardware.swift
-            for rel in (
-                "Sources/Vorssaint/Services/SystemMonitor/SystemMonitor.swift",
-                "Sources/Vorssaint/Services/FanControl/FanControlHardware.swift",
-            ):
-                p = upstream / rel
-                if not p.exists():
-                    continue
-                text = p.read_text(encoding="utf-8")
-                if "TCGC" not in text:
-                    updated, c = add_tcgc_to_gpu_filter(text)
-                    if updated != text:
-                        p.write_text(updated, encoding="utf-8")
-                        print(f"PATCHED ({c}): {rel}")
-                    else:
-                        print(f"WARN: No Tg filter matched in {rel}")
-            PY
+          # 3 & 4. SystemMonitor.swift & FanControlHardware.swift
+          for rel in (
+              "Sources/Vorssaint/Services/SystemMonitor/SystemMonitor.swift",
+              "Sources/Vorssaint/Services/FanControl/FanControlHardware.swift",
+          ):
+              p = upstream / rel
+              if not p.exists():
+                  continue
+              text = p.read_text(encoding="utf-8")
+              if "TCGC" not in text:
+                  updated, c = add_tcgc_to_gpu_filter(text)
+                  if updated != text:
+                      p.write_text(updated, encoding="utf-8")
+                      print(f"PATCHED ({c}): {rel}")
+                  else:
+                      print(f"WARN: No Tg filter matched in {rel}")
+          PY
           fi
 
-          # Guard against the exact broken syntax from the earlier run
-          ! git -C upstream grep -n 'key\.(' Sources/
+          # Guard against the earlier broken syntax
+          if git -C upstream grep -n 'key\.(' Sources/; then
+            echo "Found broken key.( syntax"
+            exit 1
+          fi
+
           echo "=== git diff ==="
           git -C upstream diff --stat || true
 
