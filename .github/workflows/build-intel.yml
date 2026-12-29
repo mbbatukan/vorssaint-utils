@@ -99,7 +99,6 @@ jobs:
                   return
               assert old in text, f"Missing expected block in {rel}:\n{old}"
               p.write_text(text.replace(old, new, 1), encoding="utf-8")
-
           replace_exact(
               "Sources/Vorssaint/Services/Metrics/TemperatureSensorSelector.swift",
               "    case appleM5Family\n    case unmappedAppleSilicon",
@@ -133,7 +132,6 @@ jobs:
               '        if brand.range(of: "Intel", options: .caseInsensitive) != nil { return .intel }\n'
               "        switch appleSiliconGeneration(in: brand) {",
           )
-
           # Brace-scoped hasCPUCoreSet update so extra Apple cases do not break it
           sel_path = upstream / "Sources/Vorssaint/Services/Metrics/TemperatureSensorSelector.swift"
           sel_text = sel_path.read_text(encoding="utf-8")
@@ -166,7 +164,6 @@ jobs:
               sel_text = sel_text[:fn_start] + patched_fn + sel_text[fn_end:]
               sel_path.write_text(sel_text, encoding="utf-8")
               print("PATCHED: hasCPUCoreSet includes .intel")
-
           replace_exact(
               "Sources/Vorssaint/Services/Metrics/TemperatureSensorSelector.swift",
               "        case .appleM5Family:\n            return appleM5CPUCoreKeys.contains(key)",
@@ -203,7 +200,7 @@ jobs:
           replace_exact(
               "Sources/Vorssaint/Services/SystemMonitor/SystemMonitor.swift",
               'gpuKeys = all.filter { $0.name.hasPrefix("Tg") }',
-              'gpuKeys = all.filter { $0.name.hasPrefix("Tg") || $0.name.hasPrefix("TG") || $0 == "TCGC" }',
+              'gpuKeys = all.filter { $0.name.hasPrefix("Tg") || $0.name.hasPrefix("TG") || $0.name == "TCGC" }',
           )
           replace_exact(
               "Sources/Vorssaint/Services/FanControl/FanControlHardware.swift",
@@ -213,7 +210,7 @@ jobs:
           replace_exact(
               "Sources/Vorssaint/Services/FanControl/FanControlHardware.swift",
               'gpu: keys.filter { $0.name.hasPrefix("Tg") }',
-              'gpu: keys.filter { $0.name.hasPrefix("Tg") || $0.name.hasPrefix("TG") || $0 == "TCGC" }',
+              'gpu: keys.filter { $0.name.hasPrefix("Tg") || $0.name.hasPrefix("TG") || $0.name == "TCGC" }',
           )
           print("All Intel sensor patches applied cleanly.")
           EOF
