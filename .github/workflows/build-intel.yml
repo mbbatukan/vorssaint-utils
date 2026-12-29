@@ -6,7 +6,7 @@ on:
       ref:
         description: "Upstream git ref (tag, branch, or commit SHA)"
         required: false
-        default: "main"
+        default: "v3.4.0"
       run_signing_script:
         description: "Run Tools/setup-signing.sh (may fail on headless CI keychain)"
         required: false
@@ -29,16 +29,16 @@ jobs:
       - name: Checkout wrapper repo
         uses: actions/checkout@v4
 
-      - name: Clone upstream vorssaint-utils
+      - name: Clone upstream vorssaint-utils (v3.4.0 default)
         shell: bash
         run: |
           set -euo pipefail
-          REF="${{ inputs.ref || 'main' }}"
+          REF="${{ inputs.ref || 'v3.4.0' }}"
           rm -rf upstream
           git clone --depth 1 --branch "$REF" https://github.com/vorssaint/vorssaint-utils.git upstream \
             || (git clone https://github.com/vorssaint/vorssaint-utils.git upstream && git -C upstream checkout "$REF")
           git -C upstream rev-parse --short HEAD > upstream-sha.txt
-          echo "Building upstream commit $(cat upstream-sha.txt)"
+          echo "Building upstream ref ${REF} ($(cat upstream-sha.txt))"
 
       - name: Verify Xcode and architecture
         shell: bash
@@ -84,10 +84,14 @@ jobs:
         run: |
           set -euo pipefail
 
-          PATCH_FILE="$GITHUB_WORKSPACE/patches/intel-x86_64.patch"
+          PATCH_FILE="$GITHUB_WORKSPACE/patches/intel-v3.4.0.patch"
+          FALLBACK_PATCH="$GITHUB_WORKSPACE/patches/intel-x86_64.patch"
           if [ -f "$PATCH_FILE" ]; then
             echo "Applying committed $PATCH_FILE"
             git -C upstream apply --index "$PATCH_FILE"
+          elif [ -f "$FALLBACK_PATCH" ]; then
+            echo "Applying committed $FALLBACK_PATCH"
+            git -C upstream apply --index "$FALLBACK_PATCH"
           else
             cat <<'EOF' > /tmp/patch_intel_sensors.py
           from pathlib import Path
@@ -202,8 +206,15 @@ jobs:
 
           git -C upstream diff --stat
 
+      - name: Inspect CoreAudio process-tap gate in v3.4.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          git -C upstream grep -n 'AudioHardwareCreateProcessTap\|AudioHardwareDestroyProcessTap\|Process tap required at launch' || true
+          grep -n 'AudioHardwareCreateProcessTap\|AudioHardwareDestroyProcessTap\|Process tap required at launch' upstream/build.sh || true
+
       - name: Optional local signing setup
-        if: ${{ inputs.run_signing_script }}
+        if: ${{ inputs.run_signing_script == true }}
         shell: bash
         run: |
           set -euo pipefail
@@ -241,13 +252,13 @@ jobs:
           set -euo pipefail
           SHA="$(cat upstream-sha.txt)"
           mkdir -p dist
-          ditto -c -k --sequesterRsrc --keepParent upstream/build/stage/Vorssaint.app "dist/Vorssaint-x86_64-${SHA}.app.zip"
-          shasum -a 256 "dist/Vorssaint-x86_64-${SHA}.app.zip" > "dist/Vorssaint-x86_64-${SHA}.app.zip.sha256"
+          ditto -c -k --sequesterRsrc --keepParent upstream/build/stage/Vorssaint.app "dist/Vorssaint-v3.4.0-x86_64-${SHA}.app.zip"
+          shasum -a 256 "dist/Vorssaint-v3.4.0-x86_64-${SHA}.app.zip" > "dist/Vorssaint-v3.4.0-x86_64-${SHA}.app.zip.sha256"
 
       - name: Upload app artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Vorssaint-macos-15-intel
+          name: Vorssaint-v3.4.0-macos-15-intel
           path: |
             dist/Vorssaint-*.app.zip
             dist/Vorssaint-*.app.zip.sha256
