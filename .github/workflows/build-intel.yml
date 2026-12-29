@@ -223,6 +223,61 @@ jobs:
             ./Tools/setup-signing.sh || true
           fi
 
+      - name: Stub CoreAudio process taps on x86_64
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'EOF'
+          from pathlib import Path
+
+          upstream = Path("upstream")
+          targets = [
+              ("Sources/Vorssaint/Services/Audio/AppVolumeMixer.swift", "return nil"),
+              ("Sources/Vorssaint/Services/Notch/NotchAudioLevelService.swift", "return false"),
+              ("Sources/Vorssaint/Services/Recorder/RecorderSystemAudioTap.swift", "return"),
+          ]
+
+          for rel, fallback_ret in targets:
+              path = upstream / rel
+              lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+              out = []
+              i = 0
+              changed = 0
+              while i < len(lines):
+                  line = lines[i]
+                  if "AudioHardwareCreateProcessTap(" in line and "guard " in line:
+                      indent = line[:len(line) - len(line.lstrip(" "))]
+                      brace_depth = line.count("{") - line.count("}")
+                      block = [line]
+                      i += 1
+                      while i < len(lines) and brace_depth > 0:
+                          block.append(lines[i])
+                          brace_depth += lines[i].count("{") - lines[i].count("}")
+                          i += 1
+                      out.append(f"{indent}#if arch(x86_64)\n")
+                      out.append(f"{indent}// CoreAudio process taps are unavailable on Intel x86_64 builds.\n")
+                      out.append(f"{indent}{fallback_ret}\n")
+                      out.append(f"{indent}#else\n")
+                      out.extend(block)
+                      out.append(f"{indent}#endif\n")
+                      changed += 1
+                      continue
+                  if "AudioHardwareDestroyProcessTap(" in line and "#if !arch(x86_64)" not in "".join(out[-2:]):
+                      indent = line[:len(line) - len(line.lstrip(" "))]
+                      out.append(f"{indent}#if !arch(x86_64)\n")
+                      out.append(line)
+                      out.append(f"{indent}#endif\n")
+                      changed += 1
+                      i += 1
+                      continue
+                  out.append(line)
+                  i += 1
+              if changed:
+                  path.write_text("".join(out), encoding="utf-8")
+              print(f"{rel}: {changed} tap guard(s) updated")
+          EOF
+          git -C upstream diff --stat
+
       - name: Build Vorssaint.app
         shell: bash
         run: |
