@@ -177,8 +177,7 @@ jobs:
               "Sources/Vorssaint/Services/Metrics/TemperatureSensorSelector.swift",
               '        if key.hasPrefix("Tp") || key.hasPrefix("Te") { return true }\n'
               '        return platform == .appleM3Family && key.hasPrefix("Tf")',
-              '        if key.hasPrefix("Tp") || key.hasPrefix("Te") { return true }\n'
-              '        if platform == .intel && key.hasPrefix("TC") { return true }\n'
+              '        if key.hasPrefix("Tp") || key.hasPrefix("Te") || key.hasPrefix("TC") { return true }\n'
               '        return platform == .appleM3Family && key.hasPrefix("Tf")',
           )
           replace_exact(
@@ -204,7 +203,7 @@ jobs:
           replace_exact(
               "Sources/Vorssaint/Services/SystemMonitor/SystemMonitor.swift",
               'gpuKeys = all.filter { $0.name.hasPrefix("Tg") }',
-              'gpuKeys = all.filter { $0.name.hasPrefix("Tg") || $0.name.hasPrefix("TG") || $0.name == "TCGC" }',
+              'gpuKeys = all.filter { $0.name.hasPrefix("Tg") || $0.name.hasPrefix("TG") || $0 == "TCGC" }',
           )
           replace_exact(
               "Sources/Vorssaint/Services/FanControl/FanControlHardware.swift",
@@ -214,7 +213,7 @@ jobs:
           replace_exact(
               "Sources/Vorssaint/Services/FanControl/FanControlHardware.swift",
               'gpu: keys.filter { $0.name.hasPrefix("Tg") }',
-              'gpu: keys.filter { $0.name.hasPrefix("Tg") || $0.name.hasPrefix("TG") || $0.name == "TCGC" }',
+              'gpu: keys.filter { $0.name.hasPrefix("Tg") || $0.name.hasPrefix("TG") || $0 == "TCGC" }',
           )
           print("All Intel sensor patches applied cleanly.")
           EOF
