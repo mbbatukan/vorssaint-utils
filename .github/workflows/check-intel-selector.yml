@@ -1,0 +1,128 @@
+name: Check Intel Sensor Selector & Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Upstream git ref (tag, branch, or commit SHA)"
+        required: false
+        default: "main"
+      attempt_build:
+        description: "Run ./build.sh after inspection"
+        required: false
+        type: boolean
+        default: true
+
+jobs:
+  inspect-and-check:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - name: Checkout wrapper repo
+        uses: actions/checkout@v4
+
+      - name: Clone upstream vorssaint-utils
+        shell: bash
+        run: |
+          set -euo pipefail
+          REF="${{ inputs.ref || 'main' }}"
+          git clone --depth 1 --branch "$REF" https://github.com/vorssaint/vorssaint-utils.git upstream \
+            || (git clone https://github.com/vorssaint/vorssaint-utils.git upstream && git -C upstream checkout "$REF")
+          git -C upstream rev-parse --short HEAD > upstream-sha.txt
+          echo "Upstream SHA: $(cat upstream-sha.txt)"
+
+      - name: Inspect TemperatureSensorSelector & sensor lines
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p check-logs
+          {
+            echo "=== Host & Xcode ==="
+            uname -m
+            sw_vers
+            xcodebuild -version || true
+
+            echo ""
+            echo "=== CPUTemperaturePlatform / appleSilicon / cpuCoreKeys grep ==="
+            git -C upstream grep -n 'CPUTemperaturePlatform\|appleSilicon\|cpuCoreKeys\|intelCPUCoreKeys\|currentPlatform\|hasCPUCoreSet\|isCPUCoreKey' Sources/ || true
+
+            echo ""
+            echo "=== Tg / TC / TCGC grep ==="
+            git -C upstream grep -n 'hasPrefix("Tg")\|hasPrefix("TC")\|TCGC' Sources/ || true
+
+            echo ""
+            echo "=== TemperatureSensorSelector.swift full contents ==="
+            SELECTOR="$(find upstream/Sources -name TemperatureSensorSelector.swift | head -n 1)"
+            echo "Path: ${SELECTOR:-NOT_FOUND}"
+            if [ -n "${SELECTOR:-}" ]; then
+              nl -ba "$SELECTOR"
+            fi
+          } | tee check-logs/selector-inspection.txt
+
+      - name: Patch build.sh and apply optional patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          p = Path("upstream/build.sh")
+          text = p.read_text(encoding="utf-8")
+          updated, count = re.subn(
+              r'TARGET="[^"]*arm64[^"]*"',
+              'TARGET="x86_64-apple-macosx15.0"',
+              text,
+              count=1,
+          )
+          if count:
+              p.write_text(updated, encoding="utf-8")
+              print("Patched build.sh to x86_64-apple-macosx15.0")
+          else:
+              print("build.sh arm64 TARGET not matched")
+          PY
+
+          PATCH_FILE="$GITHUB_WORKSPACE/patches/intel-x86_64.patch"
+          if [ -f "$PATCH_FILE" ]; then
+            echo "Applying $PATCH_FILE"
+            git -C upstream apply --index "$PATCH_FILE"
+          else
+            echo "No patches/intel-x86_64.patch present; skipping source patch"
+          fi
+
+          git -C upstream diff > check-logs/upstream.diff || true
+
+      - name: Attempt Intel build (capture compiler errors)
+        if: ${{ inputs.attempt_build }}
+        shell: bash
+        run: |
+          set -o pipefail
+          cd upstream
+          rm -rf build
+          chmod +x ./build.sh
+          ./build.sh 2>&1 | tee ../check-logs/build.log
+
+      - name: Verify x86_64 outputs (if staged)
+        if: ${{ inputs.attempt_build && success() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            for bin in upstream/build/Vorssaint upstream/build/com.vorssaint.utils.fan-control upstream/build/libVorssaintNowPlaying.dylib; do
+              if [ -e "$bin" ]; then
+                file "$bin"
+              fi
+            done
+            if [ -d upstream/build/stage/Vorssaint.app ]; then
+              codesign --verify --deep --strict --verbose=2 upstream/build/stage/Vorssaint.app || true
+            fi
+          } | tee check-logs/verify.txt
+
+      - name: Upload diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vorssaint-intel-check-logs
+          path: check-logs/*.txt
+          if-no-files-found: ignore
+          retention-days: 14
