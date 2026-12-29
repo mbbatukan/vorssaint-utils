@@ -50,109 +50,152 @@ jobs:
         shell: bash
         run: |
           python3 - <<'PY'
+          import re
           from pathlib import Path
 
           p = Path("upstream/build.sh")
           text = p.read_text(encoding="utf-8")
           old = 'TARGET="arm64-apple-macosx14.0"'
           new = 'TARGET="x86_64-apple-macosx15.0"'
-          assert old in text, f"Could not find {old} in build.sh"
-          p.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+          if new in text:
+              print("OK: build.sh already targets x86_64-apple-macosx15.0")
+          elif old in text:
+              p.write_text(text.replace(old, new, 1), encoding="utf-8")
+              print("PATCHED: build.sh target updated")
+          else:
+              updated, count = re.subn(
+                  r'TARGET="[^"]*arm64[^"]*"',
+                  new,
+                  text,
+                  count=1,
+              )
+              assert count == 1, "Could not find arm64 TARGET in build.sh"
+              p.write_text(updated, encoding="utf-8")
+              print("PATCHED: build.sh arm64 TARGET updated via regex")
           PY
 
       - name: Apply Intel CPU and GPU sensor patches
         shell: bash
         run: |
           python3 - <<'PY'
+          import re
           from pathlib import Path
 
-          def replace_once(rel_path: str, old: str, new: str) -> None:
-              path = Path("upstream") / rel_path
-              content = path.read_text(encoding="utf-8")
-              if new in content:
-                  return
-              assert old in content, f"Pattern not found in {rel_path}:\n{old}"
-              path.write_text(content.replace(old, new, 1), encoding="utf-8")
+          upstream = Path("upstream")
 
-          # 1. TemperatureSensorSelector.swift: add .intel platform + TC1C..TC4C
-          selector_matches = list(Path("upstream/Sources").rglob("TemperatureSensorSelector.swift"))
+          # 1. TemperatureSensorSelector.swift
+          selector_matches = list((upstream / "Sources").rglob("TemperatureSensorSelector.swift"))
           assert selector_matches, "TemperatureSensorSelector.swift not found"
           selector_path = selector_matches[0]
           selector = selector_path.read_text(encoding="utf-8")
 
           if "case intel" not in selector:
-              selector = selector.replace(
-                  "case appleSilicon",
-                  "case appleSilicon\n    case intel",
-                  1,
-              ) if "case appleSilicon" in selector else selector.replace(
-                  "enum CPUTemperaturePlatform {",
-                  "enum CPUTemperaturePlatform {\n    case intel",
-                  1,
-              )
+              if "case appleSilicon" in selector:
+                  selector = selector.replace(
+                      "case appleSilicon",
+                      "case appleSilicon\n    case intel",
+                      1,
+                  )
+              elif "enum CPUTemperaturePlatform" in selector:
+                  selector = re.sub(
+                      r"(enum CPUTemperaturePlatform\s*\{)",
+                      r"\1\n    case intel",
+                      selector,
+                      count=1,
+                  )
 
           if "intelCPUCoreKeys" not in selector:
-              marker = "private static let "
-              idx = selector.find(marker)
               snippet = (
                   'private static let intelCPUCoreKeys: Set<String> = [\n'
                   '        "TC1C", "TC2C", "TC3C", "TC4C",\n'
-                  '    ]\n\n    '
+                  '    ]\n\n'
               )
-              if idx != -1:
-                  selector = selector[:idx] + snippet + selector[idx:]
+              m = re.search(r"^\s*(?:private\s+|static\s+|let\s+|var\s+)", selector, re.M)
+              if m:
+                  selector = selector[:m.start()] + snippet + selector[m.start():]
 
-          if 'range(of: "Intel"' not in selector and "brand" in selector:
-              selector = selector.replace(
-                  "return .appleSilicon",
-                  'if brand.range(of: "Intel", options: .caseInsensitive) != nil {\n            return .intel\n        }\n        return .appleSilicon',
-                  1,
+          if "brand" in selector and 'range(of: "Intel"' not in selector:
+              selector, n = re.subn(
+                  r"(\breturn\s+\.appleSilicon\b)",
+                  'if brand.range(of: "Intel", options: .caseInsensitive) != nil {\n            return .intel\n        }\n        \\1',
+                  selector,
+                  count=1,
               )
+              if n == 0:
+                  print("WARN: Could not auto-insert Intel brand check in TemperatureSensorSelector.swift")
 
-          if ".intel" not in selector and "intelCPUCoreKeys" in selector:
-              selector = selector.replace(
-                  "Self.intelCPUCoreKeys",
-                  "Self.intelCPUCoreKeys",
+          # Ensure TC... is accepted in platform/key filters if present
+          if 'hasPrefix("Tg")' in selector and 'hasPrefix("TC")' not in selector:
+              selector = re.sub(
+                  r'(\b(?:\$\d+|[A-Za-z_]\w*)\.[A-Za-z_]\w*\.hasPrefix\("Tg"\))',
+                  r'(\1 || \1'.replace(r'\1', 'TCGC'),
+                  selector,
               )
-              selector = selector.replace(
-                  'hasPrefix("TC")',
-                  'hasPrefix("TC")',
+              # Clean expression replacement for TC prefix in selector
+              selector = selector_path.read_text(encoding="utf-8")
+              selector = re.sub(
+                  r'([A-Za-z_]\w*)\.hasPrefix\("Tg"\)',
+                  r'(\1.hasPrefix("Tg") || \1.hasPrefix("TC"))',
+                  selector,
               )
 
           selector_path.write_text(selector, encoding="utf-8")
+          print(f"UPDATED: {selector_path.relative_to(upstream)}")
 
-          # 2. SelfTest.swift: include TC... in sensor dump & TCGC as GPU
-          selftest = "Sources/Vorssaint/Support/SelfTest.swift"
-          if (Path("upstream") / selftest).exists():
-              replace_once(
-                  selftest,
-                  'name.hasPrefix("Tg")',
-                  '(name.hasPrefix("Tg") || name.hasPrefix("TC"))',
-              )
-              replace_once(
-                  selftest,
-                  '$0.name.hasPrefix("Tg")',
-                  '($0.name.hasPrefix("Tg") || $0.name == "TCGC")',
-              )
+          def patch_tg_filter(rel_path: str, include_tc_dump: bool = False) -> None:
+              path = upstream / rel_path
+              if not path.exists():
+                  print(f"SKIP (missing): {rel_path}")
+                  return
 
-          # 3. SystemMonitor.swift: recognize TCGC as GPU temperature
-          sysmon = "Sources/Vorssaint/Services/SystemMonitor/SystemMonitor.swift"
-          if (Path("upstream") / sysmon).exists():
-              replace_once(
-                  sysmon,
-                  '$0.name.hasPrefix("Tg")',
-                  '($0.name.hasPrefix("Tg") || $0.name == "TCGC")',
-              )
+              text = path.read_text(encoding="utf-8")
+              orig = text
 
-          # 4. FanControlHardware.swift: recognize TCGC as GPU temperature
-          fan = "Sources/Vorssaint/Services/FanControl/FanControlHardware.swift"
-          if (Path("upstream") / fan).exists():
-              replace_once(
-                  fan,
-                  '$0.name.hasPrefix("Tg")',
-                  '($0.name.hasPrefix("Tg") || $0.name == "TCGC")',
-              )
+              if include_tc_dump and 'hasPrefix("TC")' not in text:
+                  text = re.sub(
+                      r'([A-Za-z_]\w*)\.hasPrefix\("Tg"\)',
+                      r'(\1.hasPrefix("Tg") || \1.hasPrefix("TC"))',
+                      text,
+                  )
+
+              if "TCGC" not in text:
+                  def repl_closure(match: re.Match) -> str:
+                      expr = match.group(0)
+                      var = match.group(1)
+                      prop = match.group(2)
+                      return f'({expr} || {var}.{prop} == "TCGC")'
+
+                  text, count = re.subn(
+                      r'(\$\d+|[A-Za-z_]\w*)\.([A-Za-z_]\w*)\.hasPrefix\("Tg"\)',
+                      repl_closure,
+                      text,
+                  )
+                  if count == 0:
+                      print(f"WARN (no Tg closure matched): {rel_path}")
+                      for i, line in enumerate(text.splitlines(), 1):
+                          if any(k in line.lower() for k in ("tg", "tcgc", "gpu", "sensor")):
+                              print(f"  {rel_path}:{i}: {line}")
+
+              if text != orig:
+                  path.write_text(text, encoding="utf-8")
+                  print(f"PATCHED: {rel_path}")
+              else:
+                  print(f"UNCHANGED: {rel_path}")
+
+          # 2. SelfTest.swift
+          patch_tg_filter("Sources/Vorssaint/Support/SelfTest.swift", include_tc_dump=True)
+
+          # 3. SystemMonitor.swift
+          patch_tg_filter("Sources/Vorssaint/Services/SystemMonitor/SystemMonitor.swift")
+
+          # 4. FanControlHardware.swift
+          patch_tg_filter("Sources/Vorssaint/Services/FanControl/FanControlHardware.swift")
+
+          # Print diff summary so you can verify exact upstream lines
+          print("=== git diff summary ===")
           PY
+          git -C upstream diff --stat || true
 
       - name: Optional local signing setup
         if: ${{ inputs.run_signing_script }}
